@@ -16,6 +16,24 @@ public sealed partial class PvsOverrideSystem : SharedPvsOverrideSystem
 {
     [Dependency] private IPlayerManager _player = default!;
     [Dependency] private IConsoleHost _console = default!;
+    [Dependency] private PvsSystem _pvs = default!; // ADT-Tweak
+
+    // ADT-Tweak-Start
+    public void KeepHiddenComponentPresence<T>() where T : IComponent
+    {
+        _pvs.KeepPresenceTypes.Add(typeof(T));
+    }
+
+    public void SetLodViewer(EntityUid viewer, float scale, bool aligned)
+    {
+        _pvs.LodViewerOverrides[viewer] = (scale, aligned);
+    }
+
+    public void ClearLodViewer(EntityUid viewer)
+    {
+        _pvs.LodViewerOverrides.Remove(viewer);
+    }
+    // ADT-Tweak-End
 
     private readonly HashSet<EntityUid> _hasOverride = new();
 

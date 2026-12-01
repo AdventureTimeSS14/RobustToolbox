@@ -7,6 +7,7 @@ using Robust.Shared.Enums;
 using Robust.Shared.GameObjects;
 using Robust.Shared.GameStates;
 using Robust.Shared.Map;
+using Robust.Shared.Maths; // ADT-Tweak
 using Robust.Shared.Player;
 using Robust.Shared.Timing;
 using Robust.Shared.Utility;
@@ -81,7 +82,7 @@ internal sealed partial class PvsSystem
         // Update visibility masks & viewer positions
         // TODO PVS do this before sending state.
         // I,e, we already enumerate over all eyes when computing visible chunks.
-        Span<(MapCoordinates pos, float scale)> positions = stackalloc (MapCoordinates, float)[session.Viewers.Length];
+        Span<(MapCoordinates pos, float scale, EntityUid grid, Angle gridRot, float lodScale)> positions = stackalloc (MapCoordinates, float, EntityUid, Angle, float)[session.Viewers.Length]; // ADT-Tweak
         int i = 0;
         foreach (var viewer in session.Viewers)
         {
@@ -91,7 +92,19 @@ internal sealed partial class PvsSystem
             var mapCoordinates = _transform.GetMapCoordinates(viewer.Owner, viewer.Comp1);
             mapCoordinates = mapCoordinates.Offset(viewer.Comp2?.Offset ?? Vector2.Zero);
             var scale = MathF.Max((viewer.Comp2?.PvsScale ?? 1), 0.1f);
-            positions[i++] = (mapCoordinates, scale);
+            // ADT-Tweak-Start
+            var lodScale = scale;
+            var lodAligned = true;
+            if (LodViewerOverrides.TryGetValue(viewer.Owner, out var lodOverride))
+            {
+                lodScale = MathF.Max(lodScale, lodOverride.Scale);
+                lodAligned = lodOverride.Aligned;
+            }
+
+            var lodGrid = lodAligned && viewer.Comp1.GridUid is { } viewerGrid ? viewerGrid : EntityUid.Invalid;
+            var lodGridRot = lodGrid.IsValid() ? _transform.GetWorldRotation(lodGrid) : Angle.Zero;
+            positions[i++] = (mapCoordinates, scale, lodGrid, lodGridRot, lodScale);
+            // ADT-Tweak-End
         }
 
         if (!CullingEnabled || session.DisableCulling)
@@ -112,11 +125,12 @@ internal sealed partial class PvsSystem
         {
             var dist = float.MaxValue;
             var chebDist = float.MaxValue;
+            var lod = default(PvsLodViewer); // ADT-Tweak
 
             DebugTools.Assert(!chunk.UpdateQueued);
             DebugTools.Assert(!chunk.Dirty);
 
-            foreach (var (pos, scale) in positions)
+            foreach (var (pos, scale, grid, gridRot, lodScale) in positions) // ADT-Tweak
             {
                 if (pos.MapId != chunk.Position.MapId)
                     continue;
@@ -127,10 +141,19 @@ internal sealed partial class PvsSystem
 
                 relative = Vector2.Abs(relative);
                 chebDist = Math.Min(chebDist, Math.Max(relative.X, relative.Y) / scale);
+                // ADT-Tweak-Start
+                if (positions.Length == 1)
+                {
+                    var angle = grid.IsValid() && chunk.Root.Owner != grid
+                        ? (float) (_transform.GetWorldRotation(chunk.Root.Owner) - gridRot).Theta
+                        : 0f;
+                    lod = new PvsLodViewer(Vector2.Transform(pos.Position, chunk.InvWorldMatrix), lodScale, grid.IsValid(), MathF.Cos(angle), MathF.Sin(angle));
+                }
+                // ADT-Tweak-End
             }
 
             distances.Add(dist);
-            chunks.Add((chunk, chebDist));
+            chunks.Add((chunk, chebDist, lod)); // ADT-Tweak
         }
 
         // Sort chunks based on distances

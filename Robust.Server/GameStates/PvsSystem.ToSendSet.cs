@@ -17,16 +17,16 @@ internal sealed partial class PvsSystem
     /// </summary>
     private void AddPvsChunks(PvsSession pvsSession)
     {
-        foreach (var (chunk, distance) in CollectionsMarshal.AsSpan(pvsSession.Chunks))
+        foreach (var (chunk, distance, lod) in CollectionsMarshal.AsSpan(pvsSession.Chunks)) // ADT-Tweak
         {
-            AddPvsChunk(chunk, distance, pvsSession);
+            AddPvsChunk(chunk, distance, lod, pvsSession); // ADT-Tweak
         }
     }
 
     /// <summary>
     /// Add all entities on a given PVS chunk to a clients game-state.
     /// </summary>
-    private void AddPvsChunk(PvsChunk chunk, float distance, PvsSession session)
+    private void AddPvsChunk(PvsChunk chunk, float distance, PvsLodViewer lod, PvsSession session) // ADT-Tweak
     {
         // Each root nodes should simply be a map or a grid entity.
         DebugTools.Assert(Exists(chunk.Root), $"Chunk root does not exist!");
@@ -59,9 +59,42 @@ internal sealed partial class PvsSystem
             ref var meta = ref _metadataMemory.GetRef(ent.Ptr.Index);
             meta.Validate(ent.Meta);
             if ((mask & meta.VisMask) == meta.VisMask)
-                AddEntity(session, ref ent, ref meta, fromTick);
+                AddEntity(session, ref ent, ref meta, fromTick, lod, chunk.Root.Owner); // ADT-Tweak
         }
     }
+
+    // ADT-Tweak-Start
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static GameTick LodBase(ref PvsData data, GameTick tick)
+    {
+        return data.LodPendingBase != GameTick.Zero && data.LodPendingBase < tick ? data.LodPendingBase : tick;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void MarkLodSent(ref PvsData data)
+    {
+        if (data.LodPendingBase != GameTick.Zero)
+            data.LodPendingSentAt = _gameTiming.CurTick;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool DeferByLod(EntityUid uid, in PvsLodViewer lod, EntityUid root)
+    {
+        if (!_lodEnabled || _lodInterval <= 1 || !lod.Enabled)
+            return false;
+
+        if ((_gameTiming.CurTick.Value + (uint) uid.Id) % _lodInterval == 0)
+            return false;
+
+        if (_lodGridQuery.HasComponent(uid) || _lodMapQuery.HasComponent(uid))
+            return false;
+
+        if (_lodPhysicsQuery.TryGetComponent(uid, out var body) && body.LinearVelocity.LengthSquared() > _lodMaxSpeedSquared)
+            return false;
+
+        return EntityScreenOverflow(uid, root, lod) > _lodMargin;
+    }
+    // ADT-Tweak-End
 
     /// <summary>
     /// Attempt to add an entity to the to-send lists, while respecting pvs budgets.
@@ -69,7 +102,7 @@ internal sealed partial class PvsSystem
     /// <returns>Returns false if the entity would exceed the client's PVS budget.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void AddEntity(PvsSession session, ref PvsChunk.ChunkEntity ent, ref PvsMetadata meta,
-        GameTick fromTick)
+        GameTick fromTick, PvsLodViewer lod = default, EntityUid root = default) // ADT-Tweak
     {
         DebugTools.Assert(fromTick < _gameTiming.CurTick);
         ref var data = ref session.DataMemory.GetRef(ent.Ptr.Index);
@@ -100,15 +133,27 @@ internal sealed partial class PvsSystem
 
         if (entered)
         {
-            var state = GetEntityState(session.Session, ent.Uid, data.EntityLastAcked, ent.Meta);
+            var state = GetEntityState(session.Session, ent.Uid, LodBase(ref data, data.EntityLastAcked), ent.Meta); // ADT-Tweak
+            MarkLodSent(ref data); // ADT-Tweak
             session.States.Add(state);
             return;
         }
 
-        if (meta.LastModifiedTick <= fromTick)
+        // ADT-Tweak-Start
+        var baseTick = LodBase(ref data, fromTick);
+        if (meta.LastModifiedTick <= baseTick)
             return;
 
-        var entState = GetEntityState(session.Session, ent.Uid, fromTick , ent.Meta);
+        if (DeferByLod(ent.Uid, lod, root))
+        {
+            if (data.LodPendingBase == GameTick.Zero)
+                data.LodPendingBase = fromTick;
+            return;
+        }
+
+        var entState = GetEntityState(session.Session, ent.Uid, baseTick, ent.Meta);
+        MarkLodSent(ref data);
+        // ADT-Tweak-End
 
         if (!entState.Empty)
             session.States.Add(entState);
@@ -179,15 +224,20 @@ internal sealed partial class PvsSystem
 
         if (entered)
         {
-            var state = GetEntityState(session.Session, uid, data.EntityLastAcked, meta);
+            var state = GetEntityState(session.Session, uid, LodBase(ref data, data.EntityLastAcked), meta); // ADT-Tweak
+            MarkLodSent(ref data); // ADT-Tweak
             session.States.Add(state);
             return true;
         }
 
-        if (meta.EntityLastModifiedTick <= fromTick)
+        // ADT-Tweak-Start
+        var baseTick = LodBase(ref data, fromTick);
+        if (meta.EntityLastModifiedTick <= baseTick)
             return true;
 
-        var entState = GetEntityState(session.Session, uid, fromTick , meta);
+        var entState = GetEntityState(session.Session, uid, baseTick, meta);
+        MarkLodSent(ref data);
+        // ADT-Tweak-End
 
         if (!entState.Empty)
             session.States.Add(entState);

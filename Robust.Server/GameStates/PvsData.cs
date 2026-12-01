@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Numerics; // ADT-Tweak
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Robust.Shared.Collections;
@@ -60,7 +61,7 @@ internal sealed class PvsSession(ICommonSession session, ResizableMemoryRegion<P
     /// <summary>
     /// Visible chunks, sorted by proximity to the client's viewers.
     /// </summary>
-    public readonly List<(PvsChunk Chunk, float ChebyshevDistance)> Chunks = new();
+    public readonly List<(PvsChunk Chunk, float ChebyshevDistance, PvsLodViewer Lod)> Chunks = new(); // ADT-Tweak
 
     /// <summary>
     /// Unsorted set of visible chunks. Used to construct the <see cref="Chunks"/> list.
@@ -155,9 +156,13 @@ internal sealed class PvsSession(ICommonSession session, ResizableMemoryRegion<P
 /// <remarks>
 /// Size is padded to 16 bytes so
 /// </remarks>
-[StructLayout(LayoutKind.Sequential, Size = 16)]
+[StructLayout(LayoutKind.Sequential, Size = 24)] // ADT-Tweak
 internal struct PvsData
 {
+    public GameTick LodPendingBase; // ADT-Tweak
+
+    public GameTick LodPendingSentAt; // ADT-Tweak
+
     /// <summary>
     /// Tick at which this entity was last sent to a player.
     /// </summary>
@@ -179,7 +184,7 @@ internal struct PvsData
 /// <summary>
 /// Specialized struct with the same size as <see cref="PvsData"/> that is used to store metadata in the pinned PVsData array
 /// </summary>
-[StructLayout(LayoutKind.Sequential, Size = 16)]
+[StructLayout(LayoutKind.Sequential, Size = 24)] // ADT-Tweak
 internal struct PvsMetadata
 {
     /// <summary>
@@ -229,7 +234,7 @@ internal struct PvsMetadata
     }
 }
 
-[StructLayout(LayoutKind.Sequential, Size = 16)]
+[StructLayout(LayoutKind.Sequential, Size = 24)] // ADT-Tweak
 internal struct PvsMetadataFreeLink
 {
 #if DEBUG
@@ -259,3 +264,10 @@ internal struct PvsBudget
     public int EnterCount;
     public int NewCount;
 }
+
+// ADT-Tweak-Start
+internal readonly record struct PvsLodViewer(Vector2 Position, float Scale, bool Aligned, float Cos, float Sin)
+{
+    public bool Enabled => Scale > 0f;
+}
+// ADT-Tweak-End

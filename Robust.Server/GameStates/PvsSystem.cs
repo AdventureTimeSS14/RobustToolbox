@@ -17,6 +17,8 @@ using Robust.Shared.Configuration;
 using Robust.Shared.GameObjects;
 using Robust.Shared.GameStates;
 using Robust.Shared.Map;
+using Robust.Shared.Map.Components; // ADT-Tweak
+using Robust.Shared.Physics.Components; // ADT-Tweak
 using Robust.Shared.Network;
 using Robust.Shared.Player;
 using Robust.Shared.Threading;
@@ -64,6 +66,21 @@ internal sealed partial class PvsSystem : EntitySystem
     /// Size of the side of the view bounds square. Related to <see cref="CVars.NetMaxUpdateRange"/>
     /// </summary>
     private float _viewSize;
+
+    // ADT-Tweak-Start
+    internal readonly HashSet<Type> KeepPresenceTypes = new();
+    internal readonly Dictionary<EntityUid, (float Scale, bool Aligned)> LodViewerOverrides = new();
+    private EntityQuery<MapGridComponent> _lodGridQuery;
+    private EntityQuery<MapComponent> _lodMapQuery;
+    private EntityQuery<PhysicsComponent> _lodPhysicsQuery;
+    private float _lodMaxSpeedSquared;
+    private bool _lodEnabled;
+    private float _lodHalfWidth;
+    private float _lodHalfHeight;
+    private float _lodHalfDiagonal;
+    private float _lodMargin;
+    private uint _lodInterval = 1;
+    // ADT-Tweak-End
 
     /// <summary>
     /// Size of the side of the priority view bounds square. Related to <see cref="CVars.NetPvsPriorityRange"/>
@@ -154,6 +171,17 @@ internal sealed partial class PvsSystem : EntitySystem
         Subs.CVar(_configManager, CVars.NetPvsPriorityRange, OnPriorityRangeChanged, true);
         Subs.CVar(_configManager, CVars.NetForceAckThreshold, OnForceAckChanged, true);
         Subs.CVar(_configManager, CVars.NetPvsAsync, OnAsyncChanged, true);
+        // ADT-Tweak-Start
+        Subs.CVar(_configManager, PvsLodCVars.LodEnabled, value => _lodEnabled = value, true);
+        Subs.CVar(_configManager, PvsLodCVars.LodHalfWidth, value => { _lodHalfWidth = value; UpdateLodDiagonal(); }, true);
+        Subs.CVar(_configManager, PvsLodCVars.LodHalfHeight, value => { _lodHalfHeight = value; UpdateLodDiagonal(); }, true);
+        Subs.CVar(_configManager, PvsLodCVars.LodMargin, value => _lodMargin = value, true);
+        Subs.CVar(_configManager, PvsLodCVars.LodInterval, value => _lodInterval = (uint) Math.Max(1, value), true);
+        Subs.CVar(_configManager, PvsLodCVars.LodMaxSpeed, value => _lodMaxSpeedSquared = value * value, true);
+        _lodGridQuery = GetEntityQuery<MapGridComponent>();
+        _lodMapQuery = GetEntityQuery<MapComponent>();
+        _lodPhysicsQuery = GetEntityQuery<PhysicsComponent>();
+        // ADT-Tweak-End
         Subs.CVar(_configManager, CVars.NetPvsCompressLevel, ResetParallelism, true);
 
         _serverGameStateManager.ClientAck += OnClientAck;
@@ -398,6 +426,36 @@ internal sealed partial class PvsSystem : EntitySystem
         }
     }
 #endif
+
+    // ADT-Tweak-Start
+    private void UpdateLodDiagonal()
+    {
+        _lodHalfDiagonal = MathF.Sqrt(_lodHalfWidth * _lodHalfWidth + _lodHalfHeight * _lodHalfHeight);
+    }
+
+    private float EntityScreenOverflow(EntityUid uid, EntityUid root, in PvsLodViewer viewer)
+    {
+        if (!_xformQuery.TryGetComponent(uid, out var xform))
+            return float.MinValue;
+
+        for (var depth = 0; xform.ParentUid != root; depth++)
+        {
+            if (depth > 16 || !_xformQuery.TryGetComponent(xform.ParentUid, out xform))
+                return float.MinValue;
+        }
+
+        var delta = xform.LocalPosition - viewer.Position;
+        if (viewer.Aligned)
+        {
+            var x = viewer.Cos * delta.X - viewer.Sin * delta.Y;
+            var y = viewer.Sin * delta.X + viewer.Cos * delta.Y;
+            return MathF.Max(MathF.Abs(x) / viewer.Scale - _lodHalfWidth, MathF.Abs(y) / viewer.Scale - _lodHalfHeight);
+        }
+
+
+        return delta.Length() / viewer.Scale - _lodHalfDiagonal;
+    }
+    // ADT-Tweak-End
 
     private (Vector2 worldPos, float range, EntityUid? map) CalcViewBounds(Entity<TransformComponent, EyeComponent?> eye)
     {

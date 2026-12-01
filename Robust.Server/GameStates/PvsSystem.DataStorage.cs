@@ -283,6 +283,7 @@ internal sealed partial class PvsSystem
     /// </summary>
     private void OnEntityDeleted(Entity<MetaDataComponent> entity)
     {
+        LodViewerOverrides.Remove(entity.Owner); // ADT-Tweak
         var ptr = entity.Comp.PvsData;
         entity.Comp.PvsData = PvsIndex.Invalid;
 

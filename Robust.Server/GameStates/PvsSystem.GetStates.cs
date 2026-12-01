@@ -44,13 +44,19 @@ internal sealed partial class PvsSystem
 
             if (component.LastModifiedTick <= fromTick)
             {
-                if (sendCompList && (!component.SessionSpecific || player == null || EntityManager.CanGetComponentState(component, player)))
+                if (sendCompList && (!component.SessionSpecific || player == null || KeepPresenceTypes.Contains(component.GetType()) || EntityManager.CanGetComponentState(component, player))) // ADT-Tweak
                     netComps!.Add(netId);
                 continue;
             }
 
             if (component.SessionSpecific && player != null && !EntityManager.CanGetComponentState(component, player))
+            {
+                // ADT-Tweak-Start
+                if (sendCompList && KeepPresenceTypes.Contains(component.GetType()))
+                    netComps!.Add(netId);
+                // ADT-Tweak-End
                 continue;
+            }
 
             var state = ComponentState(entityUid, component, netId, ref stateEv, out var excludeReplays);
 
@@ -115,7 +121,13 @@ internal sealed partial class PvsSystem
                 continue;
 
             if (component.SessionSpecific && !EntityManager.CanGetComponentState(bus, component, player))
+            {
+                // ADT-Tweak-Start
+                if (KeepPresenceTypes.Contains(component.GetType()))
+                    netComps.Add(netId);
+                // ADT-Tweak-End
                 continue;
+            }
 
             var state = ComponentState(entityUid, component, netId, ref stateEv, out _);
             DebugTools.Assert(state is not IComponentDeltaState);
@@ -176,6 +188,14 @@ internal sealed partial class PvsSystem
                 var state = pvsSession.RequestedFull && session != null
                     ? GetFullEntityState(session, uid, md)
                     : GetEntityState(session, uid, fromTick, md);
+
+                // ADT-Tweak-Start
+                if (state.Empty && (md.Flags & MetaDataFlags.SessionSpecific) != 0)
+                {
+                    ReturnEntityState(state);
+                    continue;
+                }
+                // ADT-Tweak-End
 
                 if (state.Empty)
                 {

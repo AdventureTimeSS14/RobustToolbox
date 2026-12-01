@@ -138,6 +138,14 @@ internal sealed partial class PvsSystem
             DebugTools.AssertNotEqual(data.LastSeen, GameTick.Zero);
             DebugTools.Assert(data.LastSeen >= ackedTick); // LastSent may equal ackedTick if the packet was sent reliably.
             data.EntityLastAcked = ackedTick;
+
+            // ADT-Tweak-Start
+            if (data.LodPendingBase != GameTick.Zero && data.LodPendingSentAt == ackedTick)
+            {
+                data.LodPendingBase = GameTick.Zero;
+                data.LodPendingSentAt = GameTick.Zero;
+            }
+            // ADT-Tweak-End
         }
 
         // The client acked a tick. If they requested a full state, this ack happened some time after that, so we can safely set this to false

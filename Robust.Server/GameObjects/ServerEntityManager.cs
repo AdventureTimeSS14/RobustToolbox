@@ -152,6 +152,8 @@ namespace Robust.Server.GameObjects
 
         private bool _logLateMsgs;
 
+        public event Action<ICommonSession, int>? InputLeadReceived; // ADT-Tweak
+
         /// <inheritdoc />
         public void SetupNetworking()
         {
@@ -237,6 +239,15 @@ namespace Robust.Server.GameObjects
                         message.SystemMessage);
                 }
             }
+
+            // ADT-Tweak-Start
+            if (message.Sequence != 0
+                && InputLeadReceived != null
+                && _playerManager.TryGetSessionByChannel(message.MsgChannel, out var leadSession))
+            {
+                InputLeadReceived.Invoke(leadSession, (int) message.SourceTick.Value - (int) _gameTiming.CurTick.Value);
+            }
+            // ADT-Tweak-End
 
             // Tag each message with an increasing arrival number, so ties keep the order they came in
             _queue.Add((++_incomingMsgSequence, message));
