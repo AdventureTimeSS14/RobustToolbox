@@ -77,22 +77,71 @@ internal sealed partial class PvsSystem
             data.LodPendingSentAt = _gameTiming.CurTick;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool DeferByLod(EntityUid uid, in PvsLodViewer lod, EntityUid root)
     {
         if (!_lodEnabled || _lodInterval <= 1 || !lod.Enabled)
             return false;
 
-        if ((_gameTiming.CurTick.Value + (uint) uid.Id) % _lodInterval == 0)
-            return false;
-
         if (_lodGridQuery.HasComponent(uid) || _lodMapQuery.HasComponent(uid))
             return false;
 
-        if (_lodPhysicsQuery.TryGetComponent(uid, out var body) && body.LinearVelocity.LengthSquared() > _lodMaxSpeedSquared)
+        if (!TryGetLodRoot(uid, root, out var top))
             return false;
 
-        return EntityScreenOverflow(uid, root, lod) > _lodMargin;
+        if ((_gameTiming.CurTick.Value + (uint) top.Id) % _lodInterval == 0)
+            return false;
+
+        if (_lodPhysicsQuery.TryGetComponent(top, out var body) && body.LinearVelocity.LengthSquared() > _lodMaxSpeedSquared)
+            return false;
+
+        return EntityScreenOverflow(top, root, lod) > _lodMargin;
+    }
+
+    private bool TryGetLodRoot(EntityUid uid, EntityUid root, out EntityUid top)
+    {
+        top = uid;
+        if (!_xformQuery.TryGetComponent(uid, out var xform))
+            return false;
+
+        for (var depth = 0; xform.ParentUid != root; depth++)
+        {
+            top = xform.ParentUid;
+            if (depth > 16 || !_xformQuery.TryGetComponent(top, out xform))
+                return false;
+        }
+
+        return true;
+    }
+
+    private void FlushDeferredAncestors(PvsSession session, EntityUid uid, EntityUid root)
+    {
+        if (!_lodEnabled || root == default || !_xformQuery.TryGetComponent(uid, out var xform))
+            return;
+
+        var parent = xform.ParentUid;
+        for (var depth = 0; parent.IsValid() && parent != root && depth <= 16; depth++)
+        {
+            if (!_metaQuery.TryGetComponent(parent, out var meta) || meta.PvsData == PvsIndex.Invalid)
+                return;
+
+            ref var data = ref session.DataMemory.GetRef(meta.PvsData.Index);
+            if (data.LastSeen == _gameTiming.CurTick
+                && data.LodPendingBase != GameTick.Zero
+                && data.LodPendingSentAt != _gameTiming.CurTick)
+            {
+                var state = GetEntityState(session.Session, parent, LodBase(ref data, session.FromTick), meta);
+                MarkLodSent(ref data);
+                if (!state.Empty)
+                    session.States.Add(state);
+                else
+                    ReturnEntityState(state);
+            }
+
+            if (!_xformQuery.TryGetComponent(parent, out xform))
+                return;
+
+            parent = xform.ParentUid;
+        }
     }
     // ADT-Tweak-End
 
@@ -136,6 +185,7 @@ internal sealed partial class PvsSystem
             var state = GetEntityState(session.Session, ent.Uid, LodBase(ref data, data.EntityLastAcked), ent.Meta); // ADT-Tweak
             MarkLodSent(ref data); // ADT-Tweak
             session.States.Add(state);
+            FlushDeferredAncestors(session, ent.Uid, root); // ADT-Tweak
             return;
         }
 
@@ -153,6 +203,7 @@ internal sealed partial class PvsSystem
 
         var entState = GetEntityState(session.Session, ent.Uid, baseTick, ent.Meta);
         MarkLodSent(ref data);
+        FlushDeferredAncestors(session, ent.Uid, root);
         // ADT-Tweak-End
 
         if (!entState.Empty)

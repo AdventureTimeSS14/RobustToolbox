@@ -6,6 +6,7 @@ using Robust.Client.GameStates;
 using Robust.Server.GameStates;
 using Robust.Shared;
 using Robust.Shared.Configuration;
+using Robust.Shared.Containers;
 using Robust.Shared.GameObjects;
 using Robust.Shared.Map;
 using Robust.Shared.Player;
@@ -246,4 +247,52 @@ public sealed class PvsLodTest : RobustIntegrationTest
         }
     }
 #endif
+
+    [Test]
+    public async Task NewChildOfDeferredParentArrivesInsideContainer()
+    {
+        var (pair, s) = await Start(lod: true);
+        await using var _ = pair;
+
+        var sContainers = s.Server.System<SharedContainerSystem>();
+        var cContainers = s.Client.System<SharedContainerSystem>();
+        var children = new System.Collections.Generic.List<NetEntity>();
+
+        for (var i = 0; i < 6; i++)
+        {
+            await s.Server.WaitPost(() =>
+            {
+                var far = s.SEntMan.GetEntity(s.Far);
+                var container = sContainers.EnsureContainer<Container>(far, "lod_test");
+                var child = s.SEntMan.SpawnEntity(null, MapCoordinates.Nullspace);
+                Assert.That(sContainers.Insert(child, container));
+                children.Add(s.SEntMan.GetNetEntity(child));
+            });
+
+            for (var t = 0; t < 4; t++)
+            {
+                await RunTicksSync(s.Server, s.Client, 1);
+                await s.Client.WaitPost(() =>
+                {
+                    foreach (var net in children)
+                    {
+                        if (!s.CEntMan.TryGetEntity(net, out var child))
+                            continue;
+
+                        Assert.That(cContainers.IsEntityInContainer(child.Value), $"{net} пришла к клиенту вне контейнера");
+                    }
+                });
+            }
+        }
+
+        await RunTicksSync(s.Server, s.Client, 10);
+        await s.Client.WaitPost(() =>
+        {
+            foreach (var net in children)
+            {
+                Assert.That(s.CEntMan.TryGetEntity(net, out var child), Is.True, $"{net} не дошла до клиента");
+                Assert.That(cContainers.IsEntityInContainer(child!.Value), Is.True);
+            }
+        });
+    }
 }
