@@ -265,10 +265,16 @@ namespace Robust.Server.GameObjects
 
             if (message.Sequence != 0)
             {
-                if (_lastProcessedSequencesCmd[player] < message.Sequence)
+                // ADT-Tweak-Start
+                // Security fix: sequenced messages before Connected crashed the server. Revert after upstream update.
+                if (!_lastProcessedSequencesCmd.TryGetValue(player, out var lastSequence))
+                    return;
+
+                if (lastSequence < message.Sequence)
                 {
                     _lastProcessedSequencesCmd[player] = message.Sequence;
                 }
+                // ADT-Tweak-End
             }
 
 #if EXCEPTION_TOLERANCE
